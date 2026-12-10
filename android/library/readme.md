@@ -845,6 +845,17 @@ Ailet.getClient()
     .executeBlocking()
 ```
 
+#### Повторы при сбоях (retry) и докачка с места остановки (пакет `lib-offline`, с версии 4.26)
+
+С версии **4.26** внутренняя синхронизация в `syncPalomna()` (а также в `syncPalomnaCatalogs()` и `updatePalomna()`) устойчива к кратковременным сбоям сети:
+
+- **По-запросный retry:** каждый отдельный сетевой запрос (настройки, страницы справочников, матрицы, файлы моделей и классов) при временном сбое повторяется до **5 попыток** (1 основная + до 4 повторов) с экспоненциальной паузой **`2 → 4 → 8 → 16 с`**. Таймаут скачивания файлов — `120 с`.
+- **Какие ошибки повторяются:** временные сетевые сбои (`UnknownHostException`, `SocketTimeoutException`, `ConnectException`, `SocketException`, `EOFException`, `SSLHandshakeException`, кроме ошибок проверки сертификата) и ответы сервера `HTTP 408 / 429 / 5xx`.
+- **Какие ошибки возвращаются сразу:** доменные исключения (`OnDeviceNotAvailableException`, `OnDeviceDownloadMobileException`, `OnDeviceNeedUpdateException`, `OnDeviceNoStoreException`), ошибки авторизации и клиентские коды (`HTTP 400 / 401 / 403 / 404`), ошибки валидации сертификата и нехватка места на диске (`ENOSPC`, `SQLiteFullException`).
+- **Проверка сети и отмена:** перед каждым повтором повторно проверяется `useMobile` — если за время паузы устройство перешло на мобильную сеть при `useMobile = false`, вызов завершается с `OnDeviceDownloadMobileException`. При вызове `AiletCall.cancel()` пауза и загрузка немедленно прерываются.
+- **Попорционное сохранение и докачка:** страницы справочников сохраняются в БД сразу по мере получения, а прогресс и курсоры (`nextOffset`) фиксируются отдельно для каждого справочника в пределах текущих суток. При повторном вызове в те же сутки загрузка продолжается с места остановки, без повторного скачивания уже полученных страниц, ТТ и актуальных файлов моделей. Сохранённый прогресс `SYNC_PALOMNA_STATE` при сбое не сбрасывается.
+- **Параллельные вызовы:** `syncPalomna()`, `syncPalomnaCatalogs()` и `updatePalomna()` используют общую блокировку. Второй параллельный вызов дожидается завершения первого (с поддержкой `AiletCall.cancel()`): если данные уже загружены с теми же параметрами, повторных сетевых запросов не будет; если параметры отличаются или первый вызов завершился ошибкой — докачается только недостающая часть. Рекомендуется не запускать несколько вызовов синхронизации параллельно.
+
 **Ошибки**
 
 | Ошибка | Текст ошибки | Описание |
@@ -852,8 +863,8 @@ Ailet.getClient()
 | `OnDeviceNotAvailableException` | `On-device not available` | On-device распознавание выключено в настройках или нет моделей и классов |
 | `OnDeviceDownloadMobileException` | `Can't download via mobile network` | Загрузка через мобильную сеть запрещена (`useMobile = false`) |
 | `OnDeviceNeedUpdateException` | `Need update N model(s)` | Есть обновление моделей, но `isAutoUpdate = false` |
-| `OnDeviceDownloadFailedException` | `On-device download failed` | Загрузка моделей или справочников не удалась |
-| `OnDeviceNoStoreException` | `Store not found` / `Stores catalog empty` | Торговая точка не найдена или справочник торговых точек пуст |
+| `OnDeviceDownloadFailedException` | `Stage: <stage>, attempt: <attempt>/<maxAttempts>, reason: <reason>` | **(с версии 4.26)** Загрузка моделей или справочников не удалась после исчерпания попыток или при неповторяемой ошибке. Query-параметры URL из причины удаляются, исходное исключение передаётся в `cause` |
+| `OnDeviceNoStoreException` | `Store not found` / `Stores catalog empty` | Торговая точка не найдена или справочник торговых точек пуст (с версии **4.26** пробрасывается напрямую) |
 | `Throwable` | `Unauthorized` | Пользователь не авторизован |
 
 При изменении статуса загрузки Palomna библиотека отправляет широковещательное сообщение (broadcast) с `intent.action = SYNC_PALOMNA_STATE`.
@@ -884,10 +895,10 @@ Ailet.getClient()
 | Ошибка | Текст ошибки | Описание |
 | --- | --- | --- |
 | `OnDeviceNoStoreException` | `Store not found` / `Stores catalog empty` | Торговая точка не найдена или справочник торговых точек пуст |
-| `OnDeviceDownloadFailedException` | `On-device download failed` | Загрузка справочников не удалась |
+| `OnDeviceDownloadFailedException` | `Stage: <stage>, attempt: <attempt>/<maxAttempts>, reason: <reason>` | Загрузка справочников не удалась (с версии **4.26** действуют те же правила retry, докачки и распаковки ошибок, что и в `syncPalomna()`) |
 | `Throwable` | `Unauthorized` | Пользователь не авторизован |
 
-Прогресс загрузки приходит тем же broadcast `SYNC_PALOMNA_STATE`, что и у `syncPalomna()`.
+Прогресс загрузки приходит тем же broadcast `SYNC_PALOMNA_STATE`, что и у `syncPalomna()`, и с версии **4.26** не сбрасывается при обрыве связи.
 
 ### updatePalomna()
 
@@ -897,12 +908,15 @@ Ailet.getClient()
 
 Вызывайте метод, когда `syncPalomna()` вернул `OnDeviceNeedUpdateException`, или чтобы проверить обновления отдельно.
 
+С версии **4.26** действуют те же правила по-запросного retry (`2 → 4 → 8 → 16 с`, до 5 попыток) и общая блокировка с `syncPalomna()`. Уже скачанные актуальные файлы не перекачиваются, а старые версии моделей удаляются только после успешной загрузки новых — при сбое существующие данные и прогресс сохраняются.
+
 **Ошибки**
 
-| Ошибка | Описание |
-| --- | --- |
-| `OnDeviceDownloadFailedException` | Загрузка обновления не удалась |
-| `Throwable` | Внутренняя ошибка библиотеки. Обратитесь в поддержку |
+| Ошибка | Текст ошибки | Описание |
+| --- | --- | --- |
+| `OnDeviceDownloadFailedException` | `Stage: <stage>, attempt: <attempt>/<maxAttempts>, reason: <reason>` | Загрузка обновления не удалась (формат сообщения — с версии **4.26**) |
+| `OnDeviceNoStoreException` | `Store not found` / `Stores catalog empty` | **(с версии 4.26)** Торговая точка не найдена или справочник торговых точек пуст |
+| `Throwable` | — | Внутренняя ошибка библиотеки. Обратитесь в поддержку |
 
 ## Широковещательное сообщение
 
