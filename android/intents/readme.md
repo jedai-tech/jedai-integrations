@@ -6,6 +6,8 @@
 
 **On-device** распознавание доступно в сборке **JEDAI Offline 4.23** и новее, пакет `tech.jedai.offline`.
 
+**Мультипортальность** появится в версии приложения **27.1**. Раздел [Мультипортальность](#мультипортальность) предварительный: контракт может измениться.
+
 Чтобы [подключить библиотеку JEDAI](../library/readme.md), используйте отдельную инструкцию.
 
 - [Что нужно для работы](#что-нужно-для-работы)
@@ -23,6 +25,15 @@
   - [Пример обработки broadcast-сообщения](#пример-обработки-broadcast-сообщения)
 - [Пример отчета](#пример-отчета)
 - [Пример сценария](#пример-сценария)
+- [Мультипортальность](#мультипортальность)
+  - [Условие на портале](#условие-на-портале)
+  - [ACTION_INIT](#action_init)
+  - [Ошибки ACTION_INIT](#ошибки-action_init)
+  - [Параметр portal_id](#параметр-portal_id)
+  - [Ошибки портала](#ошибки-портала)
+  - [Очередь фото](#очередь-фото)
+  - [ACTION_SYNC в мультипортальном режиме](#action_sync-в-мультипортальном-режиме)
+  - [Пример двух порталов](#пример-двух-порталов)
 - [On-device распознавание](#on-device-распознавание)
   - [Сборка и настройки](#сборка-и-настройки)
   - [ACTION_SYNC_PALOMNA](#action_sync_palomna)
@@ -71,7 +82,8 @@
 | `com.intrtl.app.ACTION_VISIT` | Создает или редактирует визит | Открывает экран (activity) |
 | `com.intrtl.app.ACTION_REPORT` | Возвращает отчет по визиту | JSON-файл по `Uri` |
 | `com.intrtl.app.ACTION_SUMMARY_REPORT` | Открывает сводный отчет по визиту | Открывает экран (activity) |
-| `com.intrtl.app.ACTION_SYNC` | Запускает фоновую отправку фото и получение результатов | Статус в ответе |
+| `com.intrtl.app.ACTION_SYNC` | Запускает фоновую отправку фото и получение результатов. В мультипортальном режиме один вызов обходит очереди всех порталов | Статус в ответе |
+| `com.ailet.ACTION_INIT` | Включает мультипортальный режим: логин во все порталы пользователя и загрузка справочников порталов с включенным флагом. | `RESULT_OK` и extra `action`. Файла отчета нет |
 | `com.ailet.ACTION_SYNC_PALOMNA` | Загружает и обновляет модели, классы и справочники on-device. Сборка JEDAI Offline **4.23+** | `RESULT_OK` или ошибка в extras |
 
 ### Параметры вызова
@@ -88,8 +100,12 @@
 | `store_id` | Да | `ACTION_VISIT` | Идентификатор торговой точки |
 | `external_ids` | Нет | `ACTION_SYNC_PALOMNA` | Внешние идентификаторы торговых точек. `ArrayList<String>` или строка через запятую. По умолчанию пустой список |
 | `store_ids` | Нет | `ACTION_SYNC_PALOMNA` | Внутренние идентификаторы торговых точек. `int[]`, `long[]` или `ArrayList<Integer>`. По умолчанию пустой список |
+| `multiPortalMode` | Нет | `ACTION_INIT` | `boolean`. `true` включает мультипортальный режим. Нет ключа или `false` — режим не включается. Повторный вызов с `false` снимает сохраненное состояние |
+| `portal_id` | Да, если включен мультипортальный режим | `ACTION_VISIT`, `ACTION_REPORT`, `ACTION_SUMMARY_REPORT`, `ACTION_SHOW_VISIT`, `ACTION_SHOW_VISIT_REPORT`, `ACTION_FINISH_VISIT` | Полный host портала, например `portal-a.example.com`. Пока режим не включен, вызов без `portal_id` идет по текущему контракту |
 
 Как по `external_ids` и `store_ids` выбираются точки для матриц — в разделе [Выбор торговых точек](#выбор-торговых-точек).
+
+Когда нужен `portal_id` и как включить режим — в разделе [Мультипортальность](#мультипортальность).
 
 ### Пример вызова метода
 
@@ -114,6 +130,16 @@ intent.putStringArrayListExtra("external_ids", externalIds);
 startActivityForResult(intent, ACTIVITY_RESULT_SYNC_PALOMNA);
 ```
 
+Пример `ACTION_INIT`:
+
+```java
+Intent intent = new Intent("com.ailet.ACTION_INIT");
+intent.putExtra("login", user);
+intent.putExtra("password", password);
+intent.putExtra("multiPortalMode", true);
+startActivityForResult(intent, ACTIVITY_RESULT_INIT);
+```
+
 ## Как получить ответ
 
 JEDAI возвращает результат через FileProvider. В `Intent.getData()` приходит `Uri` файла с JSON.
@@ -125,23 +151,23 @@ JEDAI возвращает результат через FileProvider. В `Inten
 
 ### Формат данных ответа
 
-Изучите [формат отчета](#пример-отчета). Поле `status` есть в ответе всегда. Остальные поля отсутствуют в ответе `ACTION_SYNC` и `ACTION_SYNC_PALOMNA`.
+Изучите [формат отчета](#пример-отчета). Поле `status` есть в ответе всегда. Остальные поля отсутствуют в ответе `ACTION_SYNC`, `ACTION_SYNC_PALOMNA` и `ACTION_INIT`.
 
 | Поле | Описание | Когда есть в ответе |
 | --- | --- | --- |
 | `status` | Статус выполнения метода | Всегда |
-| `user_id` | Идентификатор пользователя | Кроме `ACTION_SYNC` и `ACTION_SYNC_PALOMNA` |
-| `external_user_id` | Идентификатор пользователя из системы клиента | Кроме `ACTION_SYNC` и `ACTION_SYNC_PALOMNA` |
-| `store_id` | Идентификатор торговой точки | Кроме `ACTION_SYNC` и `ACTION_SYNC_PALOMNA` |
-| `task_id` | Идентификатор задачи | Кроме `ACTION_SYNC` и `ACTION_SYNC_PALOMNA` |
-| `visit_id` | Идентификатор визита | Кроме `ACTION_SYNC` и `ACTION_SYNC_PALOMNA` |
-| `internal_visit_id` | Внутренний идентификатор визита | Кроме `ACTION_SYNC` и `ACTION_SYNC_PALOMNA` |
-| `install_id` | Идентификатор установки | Кроме `ACTION_SYNC` и `ACTION_SYNC_PALOMNA` |
-| `photosCounter` | Количество сделанных фото | Если `status != ERROR_VISIT_ID_INCORRECT` и метод не `ACTION_SYNC` и не `ACTION_SYNC_PALOMNA` |
-| `scenesCounter` | Количество сцен | Если `status != ERROR_VISIT_ID_INCORRECT` и метод не `ACTION_SYNC` и не `ACTION_SYNC_PALOMNA` |
-| `notDetectedPhotosCounter` | Количество фото, по которым не получены данные | Если `status != ERROR_VISIT_ID_INCORRECT` и метод не `ACTION_SYNC` и не `ACTION_SYNC_PALOMNA` |
-| `notDetectedScenesCounter` | Количество сцен, по которым не получены данные | Если `status != ERROR_VISIT_ID_INCORRECT` и метод не `ACTION_SYNC` и не `ACTION_SYNC_PALOMNA` |
-| `report` | Отчет | В файле ответа. Файла нет у `ACTION_SYNC` и `ACTION_SYNC_PALOMNA` |
+| `user_id` | Идентификатор пользователя | Кроме `ACTION_SYNC`, `ACTION_SYNC_PALOMNA` и `ACTION_INIT` |
+| `external_user_id` | Идентификатор пользователя из системы клиента | Кроме `ACTION_SYNC`, `ACTION_SYNC_PALOMNA` и `ACTION_INIT` |
+| `store_id` | Идентификатор торговой точки | Кроме `ACTION_SYNC`, `ACTION_SYNC_PALOMNA` и `ACTION_INIT` |
+| `task_id` | Идентификатор задачи | Кроме `ACTION_SYNC`, `ACTION_SYNC_PALOMNA` и `ACTION_INIT` |
+| `visit_id` | Идентификатор визита | Кроме `ACTION_SYNC`, `ACTION_SYNC_PALOMNA` и `ACTION_INIT` |
+| `internal_visit_id` | Внутренний идентификатор визита | Кроме `ACTION_SYNC`, `ACTION_SYNC_PALOMNA` и `ACTION_INIT` |
+| `install_id` | Идентификатор установки | Кроме `ACTION_SYNC`, `ACTION_SYNC_PALOMNA` и `ACTION_INIT` |
+| `photosCounter` | Количество сделанных фото | Если `status != ERROR_VISIT_ID_INCORRECT` и метод не `ACTION_SYNC`, не `ACTION_SYNC_PALOMNA` и не `ACTION_INIT` |
+| `scenesCounter` | Количество сцен | Если `status != ERROR_VISIT_ID_INCORRECT` и метод не `ACTION_SYNC`, не `ACTION_SYNC_PALOMNA` и не `ACTION_INIT` |
+| `notDetectedPhotosCounter` | Количество фото, по которым не получены данные | Если `status != ERROR_VISIT_ID_INCORRECT` и метод не `ACTION_SYNC`, не `ACTION_SYNC_PALOMNA` и не `ACTION_INIT` |
+| `notDetectedScenesCounter` | Количество сцен, по которым не получены данные | Если `status != ERROR_VISIT_ID_INCORRECT` и метод не `ACTION_SYNC`, не `ACTION_SYNC_PALOMNA` и не `ACTION_INIT` |
+| `report` | Отчет | В файле ответа. Файла нет у `ACTION_SYNC`, `ACTION_SYNC_PALOMNA` и `ACTION_INIT` |
 
 ### Как получить изображения из report
 
@@ -336,6 +362,149 @@ if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
 
 Чтобы получить отчет без интернета, следуйте [рекомендуемому порядку](#рекомендуемый-порядок-вызовов): сначала `ACTION_SYNC_PALOMNA`, затем `ACTION_VISIT`.
 
+Сценарий двух порталов — в разделе [Мультипортальность](#мультипортальность).
+
+## Мультипортальность
+
+**Предварительно.** Функционал появится в версии приложения **27.1**. Имена параметров, коды ошибок и сценарии могут измениться.
+
+Один сотрудник за одно посещение торговой точки может выполнить задания двух или более производителей из вашего приложения. Фото и результаты каждого задания остаются на портале того производителя, для которого открыт визит.
+
+Пока мультипортальный режим не включен, методы без `portal_id` работают по текущему контракту. `portal_id`, переданный до включения режима, съемку не открывает.
+
+Offline On-Device в этот режим не входит. Визит идет по онлайн-сценарию.
+
+### Условие на портале
+
+В мобильных настройках портала (`GET /api/v1/md/mobile_settings/`) читается флаг `other.features.is_intent_multiportal_enabled`. Если ключа в ответе нет, флаг считается равным `false`.
+
+Справочники загружаются и визиты разрешены только на портале, где флаг равен `true`. Если таких порталов нет, мультипортальный режим не включается.
+
+### ACTION_INIT
+
+Метод `com.ailet.ACTION_INIT` включает мультипортальный режим. Без ключа `multiPortalMode` или при значении `false` режим не включается, методы работают по текущей логике. Повторный вызов с `multiPortalMode=false` снимает сохраненное состояние режима.
+
+| Параметр | Тип | Обязательный | Описание |
+| --- | --- | --- | --- |
+| `login` | `String` | Да | Логин пользователя |
+| `password` | `String` | Да | Пароль пользователя |
+| `multiPortalMode` | `boolean` | Нет | `true` включает режим. Нет ключа или `false` — режим не включается |
+| `id` | `String` | Да, если вход идет через технического пользователя | Внешний идентификатор пользователя |
+
+При `multiPortalMode=true` нужен интернет. Метод выполняет шаги по порядку:
+
+1. Логинит пользователя во все его порталы.
+2. Для каждого портала запрашивает мобильные настройки портала.
+3. Читает `other.features.is_intent_multiportal_enabled`. Нет ключа — значение `false`.
+4. Если флаг равен `true`, загружает справочники этого портала. Визиты с `portal_id` этого портала открываються. 
+5. Если флаг не равен `true`, справочники этого портала для мультипортального режима не загружаются. Визит с `portal_id` этого портала не открывается.
+
+Метод ждет окончания загрузки справочников, пока открыт экран вызова. Если синхронизация справочников уже идет в другом вызове, возвращается `CATALOGS_SYNCHRONIZATION`.
+
+Ошибка `mobile_settings` или справочников одного портала не прерывает метод. Этот портал в мультипортальный режим не входит, остальные обрабатываются.
+
+Решение по каждому порталу и признак включенного режима сохраняются вместе с `mobile_settings` портала. Состояние сохраняется между `ACTION_INIT` и `ACTION_VISIT`, в том числе после завершения процесса. Оно сбрасывается при смене пользователя, выходе из учетной записи и при `ACTION_INIT` с `multiPortalMode=false`.
+
+Повторный `ACTION_INIT` между визитами не нужен.
+
+Успех: `resultCode == RESULT_OK`, в extras есть `action` со значением вызванного метода. Списка порталов в ответе нет, файла отчета нет. `RESULT_OK` сам по себе не означает, что режим включился.
+
+На нескольких порталах первый вызов дольше: метод запрашивает настройки каждого портала и загружает справочники только там, где флаг включен. Следующие визиты эти справочники заново не загружают, пока сессия и локальные базы целы.
+
+Пример вызова — в разделе [Пример вызова метода](#пример-вызова-метода). Сценарий двух порталов — в [примере](#пример-двух-порталов).
+
+### Ошибки ACTION_INIT
+
+Ошибки приходят при `resultCode == RESULT_CANCELED` в extras `error` и `message`.
+
+| Ситуация | `error` | `message` |
+| --- | --- | --- |
+| Нет `login` или `password` | `ERROR_INCORRECT_INPUT_PARAMS` | `Mandatory field missing or invalid: <key>` |
+| Логин не удался | `ERROR_AUTH` | Текст ошибки без пароля |
+| Не загрузились `mobile_settings` ни одного портала | `ERROR_SYNC_CATALOGS` | Текст ошибки |
+| Синхронизация справочников уже выполняется | `CATALOGS_SYNCHRONIZATION` | `Catalogs synchronization is in progress` |
+
+### Параметр portal_id
+
+`portal_id` — `String`, полный host портала, например `portal-a.example.com`. Сравнение идет по полному host. Последний использованный портал не подставляется.
+
+Пока режим не включен, методы без `portal_id` работают по текущему контракту. Если `portal_id` передан до включения режима, съемка не открывается.
+
+Когда режим включен, `portal_id` обязателен у методов `ACTION_VISIT`, `ACTION_REPORT`, `ACTION_SUMMARY_REPORT`, `ACTION_SHOW_VISIT`, `ACTION_SHOW_VISIT_REPORT` и `ACTION_FINISH_VISIT`.
+
+Визит разрешен, когда у портала `other.features.is_intent_multiportal_enabled` равен `true` и справочники этого портала уже есть на устройстве. Камера не открывается и запись визита не создается, если флаг на нем выключен или локальных справочников нет.
+
+Портал выбирается до загрузки справочников внутри вызова. Если локальных справочников выбранного портала нет, метод возвращает `ERROR_SYNC_CATALOGS` и съемку не открывает.
+
+### Ошибки портала
+
+Ошибки приходят при `resultCode == RESULT_CANCELED` в extras `error` и `message`. Съемка не открывается.
+
+| Ситуация | `error` | `message` |
+| --- | --- | --- |
+| Режим включен, нет `portal_id` | `ERROR_INCORRECT_INPUT_PARAMS` | `Mandatory field missing or invalid: portal_id` |
+| `portal_id` передан, режим не включен | `ERROR_MULTIPORTAL_NOT_INITIALIZED` | `Multiportal mode is not initialized` |
+| Host неизвестен или портала нет в списке пользователя | `ERROR_PORTAL_INCORRECT` | `Portal is unknown or not available` |
+| Флаг `is_intent_multiportal_enabled` на этом портале не равен `true` | `ERROR_MULTIPORTAL_DISABLED` | `Intent multiportal is disabled for portal` |
+| У выбранного портала нет локальных справочников | `ERROR_SYNC_CATALOGS` | `Catalogs are not loaded for portal` |
+
+### Очередь фото
+
+Очередь фото и данных визита привязана к порталу, на котором визит создан. Новый визит с другим `portal_id` эту очередь не удаляет и не перекладывает. Фото остаются в портале визита, даже если следующий визит открыт на другом портале.
+
+После смены портала отправка продолжается: сначала текущий портал, затем предыдущий. Уже принятые задачи повторно не отправляются. Неподтвержденные задачи остаются в очереди своего портала.
+
+### ACTION_SYNC в мультипортальном режиме
+
+Один вызов `com.intrtl.app.ACTION_SYNC` обходит очереди всех порталов: отправку фото и данных визита и получение результатов. Обход последовательный. Ошибка одного портала не останавливает остальные. Метод ждет конца обхода всех очередей, пока открыт экран вызова.
+
+Вне мультипортального режима результат `ACTION_SYNC` и остановка обхода при ошибке портала не меняются.
+
+| Ситуация | Результат | Extras |
+| --- | --- | --- |
+| Очередей нет | `RESULT_CANCELED` | `error` = `ERROR`, `message` = `RESULT_EMPTY`. Ответ тот же, что и вне мультипортального режима |
+| Хотя бы один портал обработан, часть упала | `RESULT_OK` | `action`, `portal_errors` |
+| Все порталы, где были задачи, упали | `RESULT_CANCELED` | `error` = `ERROR`, `message` со списком порталов. Задачи остаются в очередях |
+
+`portal_errors` — строка с JSON-массивом:
+
+```json
+[{"portal_id":"portal-a.example.com","message":"timeout"}]
+```
+
+`ACTION_SYNC_PALOMNA` в мультипортальный режим не входит. При включенном режиме вызов возвращает `RESULT_CANCELED`, `error` = `ERROR_MULTIPORTAL_DISABLED`, и не выполняется. Вне режима метод работает по текущему контракту.
+
+### Пример двух порталов
+
+1. Установите приложение JEDAI **27.1** или новее.
+2. Пока есть сеть, вызовите `com.ailet.ACTION_INIT` с `multiPortalMode=true`.
+3. Дождитесь `RESULT_OK`. Если флаг не включен ни на одном портале, режим не включится: вызов с `portal_id` вернет `ERROR_MULTIPORTAL_NOT_INITIALIZED`.
+4. Вызовите `ACTION_VISIT` с полным host первого портала и сделайте фото.
+5. Вызовите `ACTION_VISIT` с полным host второго портала. Очередь первого портала остается на месте. Повторный `ACTION_INIT` не нужен.
+6. Вызовите `ACTION_SYNC`. Один вызов обрабатывает очереди обоих порталов.
+7. Если часть порталов обработана, читайте `portal_errors`. Если упали все порталы, где были задачи, придет `RESULT_CANCELED`, а задачи останутся в очередях.
+
+```java
+Intent init = new Intent("com.ailet.ACTION_INIT");
+init.putExtra("login", user);
+init.putExtra("password", password);
+init.putExtra("multiPortalMode", true);
+startActivityForResult(init, ACTIVITY_RESULT_INIT);
+```
+
+```java
+Intent visit = new Intent("com.intrtl.app.ACTION_VISIT");
+visit.putExtra("login", user);
+visit.putExtra("password", password);
+visit.putExtra("id", user_id);
+visit.putExtra("visit_id", visit_id);
+visit.putExtra("store_id", store_id);
+visit.putExtra("portal_id", "portal-a.example.com");
+startActivityForResult(visit, ACTIVITY_RESULT_START_IR_VISIT);
+```
+
+Второй визит вызывается так же, с другим `visit_id` и `portal_id`, например `portal-b.example.com`.
+
 ## On-device распознавание
 
 С версии **4.23** сборка JEDAI Offline распознает фото на устройстве и отдает отчет без интернета. Пакет приложения — `tech.jedai.offline`.
@@ -374,6 +543,8 @@ if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
 При повторном вызове `ACTION_SYNC_PALOMNA` в другие сутки синхронизация справочников начинается с первой страницы. Страницы, записанные раньше, остаются в базе. Устаревшие записи удаляются после получения последней страницы новой синхронизации.
 
 Успех: `resultCode == RESULT_OK`, в extras есть `action`, файла отчета нет.
+
+Если включен мультипортальный режим, метод не выполняется и возвращает `RESULT_CANCELED`, `error` = `ERROR_MULTIPORTAL_DISABLED`. Вне этого режима контракт метода не меняется. Подробности — в разделе [Мультипортальность](#мультипортальность).
 
 ### Выбор торговых точек
 
@@ -487,6 +658,9 @@ if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
     </intent>
     <intent>
         <action android:name="com.ailet.ACTION_SYNC_PALOMNA" />
+    </intent>
+    <intent>
+        <action android:name="com.ailet.ACTION_INIT" />
     </intent>
 </queries>
 ```
